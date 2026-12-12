@@ -1,0 +1,112 @@
+"""Windowed dataset built from labeled sessions.
+
+Each label in labels.csv marks one spoken utterance; we cut a fixed-length IMU
+window centered on the label timestamp, compute the 6-channel spectrogram, and
+normalize per-channel using training-set statistics.
+"""
+import numpy as np
+import torch
+from torch.utils.data import Dataset
+
+from config import PipelineConfig
+from .conditioning import condition_imu
+from .loader import Session, discover_sessions
+from .spectrogram import imu_spectrogram
+
+
+class LabelEncoder:
+    def __init__(self, labels=None):
+        self.classes = sorted({l for _, l in labels}) if labels else []
+
+    def fit(self, labels):
+        self.classes = sorted({l for _, l in labels})
+        return self
+
+    def encode(self, label):
+        return self.classes.index(label)
+
+    def __len__(self):
+        return len(self.classes)
+
+
+def _cut_window(grid_ns, channels, center_ns, window_s, fs):
+    """Window of window_s seconds centered on center_ns, edge-padded if short."""
+    half = int(round(window_s * fs / 2))
+    center_idx = int(round((center_ns - int(grid_ns[0])) / 1e9 * fs))
+    lo, hi = center_idx - half, center_idx + half
+    m = channels.shape[0]
+    if lo < 0 or hi > m:
+        pad_lo = max(0, -lo)
+        pad_hi = max(0, hi - m)
+        lo, hi = max(0, lo), min(m, hi)
+        if hi <= lo:
+            return None
+        channels = np.pad(channels[lo:hi], ((pad_lo, pad_hi), (0, 0)), mode="edge")
+    else:
+        channels = channels[lo:hi]
+    return np.ascontiguousarray(channels)  # (T, C), time-first
+
+
+class ImuSpectrogramDataset(Dataset):
+    """6-channel log-spectrogram windows + class labels from session folders."""
+
+    def __init__(self, session_dirs, cfg: PipelineConfig, label_encoder: LabelEncoder = None):
+        self.cfg = cfg
+        if isinstance(session_dirs, (str,)):
+            session_dirs = discover_sessions(session_dirs)
+        self.sessions = [Session(d) for d in session_dirs]
+
+        all_labels = [lab for s in self.sessions for lab in s.labels]
+        if label_encoder is None:
+            self.label_encoder = LabelEncoder(all_labels).fit(all_labels)
+        else:
+            self.label_encoder = label_encoder
+
+        fs = cfg.fs_target
+        self.specs, self.targets = [], []
+        self._spec_mean = None
+        self._spec_std = None
+
+        for s in self.sessions:
+            # Condition each sensor stream independently on its own timestamps,
+            # then align gyro onto the accel grid (they interleave on one clock).
+            acc_grid, acc = condition_imu(s.accel_t, s.accel, fs, cfg.hp_cutoff_hz, cfg.hp_order)
+            _, gyr = condition_imu(s.gyro_t, s.gyro, fs, cfg.hp_cutoff_hz, cfg.hp_order)
+            n = min(len(acc), len(gyr))
+            if n < int(fs * cfg.window_s):
+                continue
+            channels = np.concatenate([acc[:n], gyr[:n]], axis=1)  # (T, 6), time-first
+            for t_ns, label in s.labels:
+                if label not in self.label_encoder.classes:
+                    continue
+                win = _cut_window(acc_grid[:n], channels, int(t_ns), cfg.window_s, fs)
+                if win is None or len(win) < cfg.min_window_frac * cfg.window_s * fs:
+                    continue
+                spec = imu_spectrogram(
+                    win.T, fs, cfg.stft_nperseg, cfg.stft_noverlap, cfg.stft_window
+                )  # (6, F, T)
+                self.specs.append(spec)  # (6, F, T) unnormalized for now
+                self.targets.append(self.label_encoder.encode(label))
+
+        if self.specs:
+            self._fit_normalization()
+            self.specs = [self._normalize(x) for x in self.specs]
+        self.specs = [torch.from_numpy(x) for x in self.specs]
+        self.targets = torch.tensor(self.targets, dtype=torch.long)
+
+    def _fit_normalization(self):
+        stack = np.stack(self.specs)
+        self._spec_mean = stack.mean(axis=(0, 2, 3), keepdims=True)[0]
+        self._spec_std = stack.std(axis=(0, 2, 3), keepdims=True)[0] + 1e-6
+
+    def _normalize(self, spec):
+        return (spec - self._spec_mean) / self._spec_std
+
+    def normalization(self):
+        return self._spec_mean, self._spec_std
+
+    def __len__(self):
+        return len(self.targets)
+
+    def __getitem__(self, i):
+        return self.specs[i], self.targets[i]

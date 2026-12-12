@@ -1,0 +1,5 @@
+numpy>=1.26
+scipy>=1.11
+torch>=2.0
+# optional, for --arch resnet18:
+# torchvision>=0.15

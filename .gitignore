@@ -1,0 +1,16 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+runs/
+sessions/
+!sessions/.gitkeep
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+android/*.iml
+android/captures/
