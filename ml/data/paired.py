@@ -67,9 +67,11 @@ class PairedImuAudioDataset(Dataset):
         if not self.sessions:
             return
 
+        # Only derive the class list when the caller didn't supply one (same
+        # contract as ImuSpectrogramDataset).
         all_labels = [lab for s in self.sessions for lab in s.labels]
-        if all_labels:
-            self.label_encoder = LabelEncoder(all_labels).fit(all_labels)
+        if label_encoder is None and all_labels:
+            self.label_encoder = LabelEncoder(all_labels)
 
         fs = cfg.fs_target
 
@@ -107,7 +109,11 @@ class PairedImuAudioDataset(Dataset):
                     continue
                 imu_spec = imu_spectrogram(win.T, fs, cfg.stft_nperseg,
                                            cfg.stft_noverlap, cfg.stft_window)
-                a_spec = audio_logspec(awin, sr, cfg.audio_n_fft, cfg.audio_hop)
+                # Audio hop is time-based (40 ms) so the audio frame spacing
+                # matches the IMU STFT's 16-sample/400 Hz = 40 ms spacing at
+                # any sample rate (16 kHz synthetic, 48 kHz app recordings).
+                aud_hop = max(1, int(round(sr * cfg.audio_hop_s)))
+                a_spec = audio_logspec(awin, sr, cfg.audio_n_fft, aud_hop)
                 t_frames = min(imu_spec.shape[2], a_spec.shape[1])
                 if t_frames < 4:
                     continue
@@ -115,7 +121,6 @@ class PairedImuAudioDataset(Dataset):
                 self.audio_specs.append(a_spec[None, :, :t_frames])  # (1, Fa, T)
                 self.session_names.append(s.name)
 
-        self._imu_mean = self._imu_std = self._aud_mean = self._aud_std = None
         if self.imu_specs:
             self._fit_normalization(imu_mean, imu_std, aud_mean, aud_std)
             self.imu_specs = [self._norm_imu(x) for x in self.imu_specs]
@@ -123,6 +128,7 @@ class PairedImuAudioDataset(Dataset):
         self.targets = torch.empty(0, dtype=torch.long)  # unused; regression task
 
     def _fit_normalization(self, imu_mean, imu_std, aud_mean, aud_std):
+        """Per-channel stats for IMU, scalar stats for audio; reuse if given."""
         if imu_mean is None:
             stack = np.stack(self.imu_specs)
             self._imu_mean = stack.mean(axis=(0, 2, 3), keepdims=True)[0]
@@ -143,6 +149,7 @@ class PairedImuAudioDataset(Dataset):
         return (x - self._aud_mean) / self._aud_std
 
     def normalization(self):
+        """(imu_mean, imu_std, aud_mean, aud_std) for checkpoint storage."""
         return self._imu_mean, self._imu_std, self._aud_mean, self._aud_std
 
     def __len__(self):

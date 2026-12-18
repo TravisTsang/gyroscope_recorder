@@ -10,6 +10,7 @@ sessions that were never trained on.
 """
 import argparse
 import sys
+from dataclasses import fields
 from pathlib import Path
 
 import numpy as np
@@ -29,7 +30,11 @@ def main():
     args = ap.parse_args()
 
     ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
-    cfg = PipelineConfig(**{**vars(PipelineConfig()), **ckpt["config"]})
+    # Ignore config keys from older checkpoints (e.g. renamed fields) so old
+    # and new checkpoints both load.
+    known = {f.name for f in fields(PipelineConfig)}
+    saved_cfg = {k: v for k, v in ckpt["config"].items() if k in known}
+    cfg = PipelineConfig(**{**vars(PipelineConfig()), **saved_cfg})
     classes = ckpt["classes"]
 
     encoder = LabelEncoder().fit(classes)

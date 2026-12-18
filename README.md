@@ -14,6 +14,7 @@ android/          Android app (Kotlin, no external deps) — data acquisition
   app/src/main/.../MainActivity.kt     UI, permissions, session management
   app/src/main/.../ImuRecorder.kt      uncalibrated accel + gyro @ SENSOR_DELAY_FASTEST -> CSV
   app/src/main/.../WavRecorder.kt      optional ground-truth mic recording -> WAV (training only)
+  app/src/main/.../SessionServer.kt    "Export to PC" LAN HTTP server (zip download via browser)
 
 ml/               Python pipeline (numpy / scipy / torch)
   config.py           all DSP + model hyperparameters
@@ -66,7 +67,8 @@ evaluation, record separate eval sessions on the device and point `--sessions` a
 2. Grant `HIGH_SAMPLING_RATE_SENSORS` (Android 12+). Tick "record ground-truth audio" **only when
    collecting training pairs** — it is the only step that needs mic permission; inference never does.
 3. Record sessions: type a label (e.g. `3`), say it, tap **Mark**. Repeat per class.
-4. Pull data:
+4. Get data to the PC — press **Export to PC (Wi-Fi)** in the app and open the shown URL
+   in a browser (same network, download `sessions.zip`), or over USB:
    ```bash
    adb pull /sdcard/Android/data/com.poc.gyrorecorder/files/sessions .
    ```

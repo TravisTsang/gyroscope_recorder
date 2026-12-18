@@ -47,6 +47,7 @@ class ImuResNet18(nn.Module):
 
 
 def build_classifier(cfg, num_classes):
+    """Instantiate cfg.arch ('smallcnn' fallback or 'resnet18')."""
     if cfg.arch == "resnet18":
         if not HAS_TORCHVISION:
             raise ImportError("arch='resnet18' requires torchvision (pip install torchvision)")

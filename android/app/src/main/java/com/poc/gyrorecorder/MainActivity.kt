@@ -35,6 +35,8 @@ class MainActivity : Activity() {
     private lateinit var cbMic: CheckBox
     private lateinit var btnToggle: Button
     private lateinit var btnMark: Button
+    private lateinit var btnExport: Button
+    private lateinit var tvExport: TextView
 
     private var recording = false
     private var sessionDir: File? = null
@@ -42,6 +44,7 @@ class MainActivity : Activity() {
     private var sessionStartNs = 0L
     private var labelWriter: BufferedWriter? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var exportServer: SessionServer? = null
 
     private val uiHandler = Handler(Looper.getMainLooper())
 
@@ -82,6 +85,8 @@ class MainActivity : Activity() {
         cbMic = findViewById(R.id.cbMic)
         btnToggle = findViewById(R.id.btnToggle)
         btnMark = findViewById(R.id.btnMark)
+        btnExport = findViewById(R.id.btnExport)
+        tvExport = findViewById(R.id.tvExport)
 
         tvSensors.text = buildString {
             append("accel: ").append(imu.accelerometer?.name ?: "MISSING").append('\n')
@@ -90,14 +95,19 @@ class MainActivity : Activity() {
 
         btnToggle.setOnClickListener { if (recording) stopSession() else requestAndStart() }
         btnMark.setOnClickListener { mark() }
+        btnExport.setOnClickListener { toggleExport() }
     }
 
     override fun onDestroy() {
-        super.onDestroy()
-        // Back-press / system destroy mid-recording: flush and close everything.
+        // Back-press / system destroy mid-recording: flush and close everything
+        // BEFORE the framework tears the activity down.
         if (recording) stopSession()
+        exportServer?.stop()
+        exportServer = null
+        super.onDestroy()
     }
 
+    /** Validate/request the permissions needed for this session, then start. */
     private fun requestAndStart() {
         val needed = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= 31) {
@@ -115,6 +125,11 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * After the permission dialog: HIGH_SAMPLING_RATE_SENSORS only warns when
+     * denied (rates fall back to ~200 Hz); mic permission is optional and just
+     * disables ground-truth audio. Starts recording either way.
+     */
     override fun onRequestPermissionsResult(
         requestCode: Int,
         permissions: Array<out String>,
@@ -136,6 +151,11 @@ class MainActivity : Activity() {
         startSession()
     }
 
+    /**
+     * Create a fresh session folder, start the IMU (+ optional WAV) recorders,
+     * acquire the wake lock and put the UI into "recording" state. Any failure
+     * path tears down whatever was already started and deletes the orphan dir.
+     */
     private fun startSession() {
         if (imu.accelerometer == null || imu.gyroscope == null) {
             toast("Uncalibrated sensors unavailable on this device")
@@ -203,6 +223,7 @@ class MainActivity : Activity() {
         tvStatus.text = "Recording -> ${dir.absolutePath}\nmic ground truth: $micEnabled"
     }
 
+    /** Stop all recorders, finalize files (WAV header, session.json), release UI state. */
     private fun stopSession() {
         recording = false
         uiHandler.removeCallbacks(rateTicker)
@@ -232,6 +253,46 @@ class MainActivity : Activity() {
         sessionDir = null
     }
 
+    /**
+     * Toggle the Wi-Fi export server. When running, the PC (same network)
+     * opens the shown URL in a browser and downloads a ZIP of all sessions.
+     * USB fallback: `adb forward tcp:<port> tcp:<port>` then localhost.
+     */
+    private fun toggleExport() {
+        val current = exportServer
+        if (current != null && current.isRunning) {
+            current.stop()
+            exportServer = null
+            btnExport.text = "Export to PC (Wi-Fi)"
+            tvExport.text = "Export: off"
+            toast("Export server stopped")
+            return
+        }
+        val base = getExternalFilesDir(null)
+        if (base == null) {
+            toast("External storage unavailable")
+            return
+        }
+        val server = SessionServer(File(base, "sessions"))
+        val port = server.start()
+        if (port < 0) {
+            toast("Could not open a network port for export")
+            return
+        }
+        exportServer = server
+        btnExport.text = "Stop export server"
+        val ip = SessionServer.localIpv4()
+        tvExport.text = if (ip != null) {
+            "Export: http://$ip:$port/  (PC on same Wi-Fi)\n" +
+                "USB: adb forward tcp:$port tcp:$port → http://localhost:$port/"
+        } else {
+            "Export: USB — run adb forward tcp:$port tcp:$port\n" +
+                "then open http://localhost:$port/ on the PC"
+        }
+        toast("Open the export URL on your PC")
+    }
+
+    /** Stamp the current label text at "now" on the shared sensor clock. */
     private fun mark() {
         val lw = labelWriter ?: return
         // Commas would corrupt the labels.csv columns; normalize whitespace too.
@@ -247,6 +308,7 @@ class MainActivity : Activity() {
         }
     }
 
+    /** (Re)write session.json; `running=true` at start, `false` at stop. */
     private fun writeSessionJson(dir: File, startNs: Long, running: Boolean) {
         val json = JSONObject()
             .put("session_id", dir.name)

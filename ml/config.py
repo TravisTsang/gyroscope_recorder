@@ -15,8 +15,9 @@ class PipelineConfig:
     stft_window: str = "hann"
 
     # Stage 3b: ground-truth audio spectrogram (paired reconstruction)
-    audio_n_fft: int = 1024       # @16 kHz -> 513 bins, 0-8 kHz, 15.6 Hz resolution
-    audio_hop: int = 640          # 40 ms -> 26 frames per 1 s window, matches IMU STFT
+    audio_n_fft: int = 1024       # 513 bins up to audio Nyquist (8 kHz @16k, 24 kHz @48k)
+    audio_hop_s: float = 0.04     # 40 ms hop -> 26 frames per 1 s window at ANY sample rate
+                                  # (matches the IMU STFT frame spacing)
 
     # Dataset windowing
     window_s: float = 1.0         # IMU window centered on each label timestamp

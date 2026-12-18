@@ -21,12 +21,3 @@ def imu_spectrogram(channels, fs, nperseg=128, noverlap=112, window="hann"):
     mag = np.abs(Z)                                   # (C, F, T)
     logmag = np.log1p(mag)                            # compress dynamic range
     return logmag.astype(np.float32)
-
-
-def channel_normalize(spec, mean=None, std=None, eps=1e-6):
-    """Per-channel z-score. Pass precomputed mean/std (from training set) at eval."""
-    if mean is None:
-        mean = spec.mean(axis=(1, 2), keepdims=True)
-    if std is None:
-        std = spec.std(axis=(1, 2), keepdims=True)
-    return (spec - mean) / (std + eps)

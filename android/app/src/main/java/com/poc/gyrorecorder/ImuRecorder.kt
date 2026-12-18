@@ -84,6 +84,10 @@ class ImuRecorder(context: Context) : SensorEventListener {
         return true
     }
 
+    /**
+     * Append one CSV row per sensor event. Runs on the main looper; the lock
+     * serializes it against [stop]/[start]'s writer teardown on the UI thread.
+     */
     override fun onSensorChanged(event: SensorEvent) {
         val t = event.timestamp
         synchronized(lock) {
@@ -113,6 +117,7 @@ class ImuRecorder(context: Context) : SensorEventListener {
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
+    /** Unregister listeners, flush/close both CSVs, return measured stats. */
     fun stop(): ImuStats {
         sensorManager.unregisterListener(this)
         synchronized(lock) {
@@ -135,6 +140,7 @@ class ImuRecorder(context: Context) : SensorEventListener {
     }
 }
 
+/** Summary of one recording session, shown in the UI after [ImuRecorder.stop]. */
 data class ImuStats(
     val accelCount: Long,
     val gyroCount: Long,

@@ -18,6 +18,8 @@ from .spectrogram import imu_spectrogram
 
 
 class LabelEncoder:
+    """Deterministic sorted string-label <-> class-index mapping (no sklearn)."""
+
     def __init__(self, labels=None):
         self.classes = self._classes_of(labels) if labels else []
 
@@ -86,9 +88,12 @@ class ImuSpectrogramDataset(Dataset):
         if not self.sessions:
             return
 
+        # Only derive the class list when the caller didn't supply one: at eval
+        # time the checkpoint's encoder must win, even if the eval sessions
+        # contain extra labels (those labels get skipped below).
         all_labels = [lab for s in self.sessions for lab in s.labels]
-        if all_labels:
-            self.label_encoder = LabelEncoder(all_labels).fit(all_labels)
+        if label_encoder is None and all_labels:
+            self.label_encoder = LabelEncoder(all_labels)
 
         fs = cfg.fs_target
 

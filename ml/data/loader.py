@@ -24,7 +24,9 @@ def load_imu_csv(path):
     t, vals, skipped = [], [], 0
     with open(path, newline="") as f:
         reader = csv.reader(f)
-        header = next(reader)
+        header = next(reader, None)
+        if header is None:  # 0-byte file: nothing to parse, callers skip it
+            return np.empty(0, dtype=np.int64), np.empty((0, 0), dtype=np.float32)
         n_cols = len(header) - 1
         for row in reader:
             if not row:
@@ -68,14 +70,25 @@ def load_labels(path):
 
 
 def load_wav(path):
-    """Return (sample_rate int, pcm int16 [N]) or None."""
+    """Return (sample_rate int, pcm int16 [N]) or None if missing/unusable.
+
+    Audio is optional ground truth: a corrupt or empty wav is treated like a
+    missing one (warning + None) so the session stays usable for classification.
+    """
     p = Path(path)
     if not p.exists():
         return None
-    with wave.open(str(p), "rb") as w:
-        sr = w.getframerate()
-        raw = w.readframes(w.getnframes())
-    return sr, np.frombuffer(raw, dtype=np.int16).copy()
+    try:
+        with wave.open(str(p), "rb") as w:
+            sr = w.getframerate()
+            raw = w.readframes(w.getnframes())
+    except (wave.Error, OSError, ValueError, EOFError) as e:
+        print(f"warning: unreadable audio {p}: {e} — treating as no audio")
+        return None
+    pcm = np.frombuffer(raw, dtype=np.int16).copy()
+    if len(pcm) == 0:
+        return None
+    return sr, pcm
 
 
 class Session:

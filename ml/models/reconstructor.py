@@ -11,6 +11,8 @@ import torch.nn as nn
 
 
 class FrameMLP(nn.Module):
+    """Per-frame MLP: (6*65) IMU features -> 513-bin audio log-spectrum frame."""
+
     def __init__(self, in_dim=6 * 65, out_dim=513, hidden=512):
         super().__init__()
         self.net = nn.Sequential(
