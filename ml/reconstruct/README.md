@@ -1,7 +1,19 @@
-# Stage 3b — Speech reconstruction (future work)
+# Stage 3b — Speech reconstruction
 
 The classifier proves information survives aliasing. Reconstruction aims to
 invert it: map folded 6-axis IMU spectrograms back to wideband audio.
+
+**v0 baseline implemented:** `ml/train_reconstruct.py` + `ml/models/reconstructor.py`
+(frame-wise MLP: each 6x65 IMU spectrogram frame -> 513-bin audio log-magnitude
+frame). Train it on any sessions with ground-truth audio — synthetic sessions
+from `make_synthetic_demo.py` include `audio.wav`, and real sessions recorded
+with the app's ground-truth option work the same way:
+
+```bash
+.venv/bin/python ml/train_reconstruct.py --sessions sessions --epochs 20 --out runs/recon.pt
+```
+
+The planned U-Net / conditional GAN should clearly beat this baseline.
 
 ## Planned approach
 

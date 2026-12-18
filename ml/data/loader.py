@@ -16,8 +16,12 @@ import numpy as np
 
 
 def load_imu_csv(path):
-    """Return (t_ns int64 [N], values float32 [N, C]). Rows sorted by time."""
-    t, vals = [], []
+    """Return (t_ns int64 [N], values float32 [N, C]). Rows sorted by time.
+
+    Malformed rows (e.g. a truncated final row from a session that crashed
+    mid-write on the device) are skipped with a warning instead of crashing.
+    """
+    t, vals, skipped = [], [], 0
     with open(path, newline="") as f:
         reader = csv.reader(f)
         header = next(reader)
@@ -25,8 +29,20 @@ def load_imu_csv(path):
         for row in reader:
             if not row:
                 continue
-            t.append(int(row[0]))
-            vals.append([float(x) for x in row[1:]])
+            # Column-count check first: a truncated row can still parse as
+            # numbers, and would poison np.asarray with an inhomogeneous shape.
+            if len(row) != n_cols + 1:
+                skipped += 1
+                continue
+            try:
+                t.append(int(row[0]))
+                vals.append([float(x) for x in row[1:]])
+            except (ValueError, IndexError):
+                skipped += 1
+    if skipped:
+        print(f"warning: {path}: skipped {skipped} malformed row(s)")
+    if not t:
+        return np.empty(0, dtype=np.int64), np.empty((0, n_cols), dtype=np.float32)
     t = np.asarray(t, dtype=np.int64)
     vals = np.asarray(vals, dtype=np.float32).reshape(-1, n_cols)
     order = np.argsort(t)
@@ -34,7 +50,7 @@ def load_imu_csv(path):
 
 
 def load_labels(path):
-    """Return list of (t_ns int64, label str)."""
+    """Return list of (t_ns int64, label str). Malformed rows are skipped."""
     if not Path(path).exists():
         return []
     out = []
@@ -44,7 +60,10 @@ def load_labels(path):
         for row in reader:
             if len(row) < 2:
                 continue
-            out.append((int(row[0]), row[1]))
+            try:
+                out.append((int(row[0]), row[1]))
+            except ValueError:
+                pass
     return out
 
 
@@ -68,6 +87,8 @@ class Session:
             raise FileNotFoundError(f"accel.csv missing in {self.dir}")
         self.accel_t, self.accel = load_imu_csv(self.dir / "accel.csv")
         self.gyro_t, self.gyro = load_imu_csv(self.dir / "gyro.csv")
+        if len(self.accel_t) == 0 or len(self.gyro_t) == 0:
+            raise ValueError(f"empty accel or gyro stream in {self.dir}")
         self.labels = load_labels(self.dir / "labels.csv")
         self.audio = load_wav(self.dir / "audio.wav")
         meta_path = self.dir / "session.json"

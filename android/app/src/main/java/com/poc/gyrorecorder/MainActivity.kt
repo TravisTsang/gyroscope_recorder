@@ -39,6 +39,7 @@ class MainActivity : Activity() {
     private var recording = false
     private var sessionDir: File? = null
     private var micEnabled = false
+    private var sessionStartNs = 0L
     private var labelWriter: BufferedWriter? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -49,16 +50,22 @@ class MainActivity : Activity() {
     // Live measured event rates (Hz), polled every 500 ms while recording.
     private var prevAccel = 0L
     private var prevGyro = 0L
+    private var labelCount = 0
     private val rateTicker = object : Runnable {
         override fun run() {
             if (!recording) return
+            // Heartbeat: a wake lock can expire silently mid-session.
+            wakeLock?.let { if (!it.isHeld) it.acquire(60 * 60 * 1000L) }
             val a = imu.accelCount
             val g = imu.gyroCount
             val accelHz = (a - prevAccel) * 2.0
             val gyroHz = (g - prevGyro) * 2.0
             prevAccel = a
             prevGyro = g
-            tvRates.text = String.format(Locale.US, "accel ~%.0f Hz | gyro ~%.0f Hz", accelHz, gyroHz)
+            tvRates.text = String.format(
+                Locale.US, "accel ~%.0f Hz | gyro ~%.0f Hz | labels: %d",
+                accelHz, gyroHz, labelCount
+            )
             uiHandler.postDelayed(this, 500)
         }
     }
@@ -83,6 +90,12 @@ class MainActivity : Activity() {
 
         btnToggle.setOnClickListener { if (recording) stopSession() else requestAndStart() }
         btnMark.setOnClickListener { mark() }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        // Back-press / system destroy mid-recording: flush and close everything.
+        if (recording) stopSession()
     }
 
     private fun requestAndStart() {
@@ -129,18 +142,41 @@ class MainActivity : Activity() {
             return
         }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val dir = File(getExternalFilesDir(null), "sessions/session_$stamp")
-        if (!dir.exists() && !dir.mkdirs()) {
+        val base = getExternalFilesDir(null)
+        if (base == null) {
+            toast("External storage unavailable")
+            return
+        }
+        // Two sessions within the same second must not collide on one folder.
+        var dir = File(base, "sessions/session_$stamp")
+        var k = 1
+        while (dir.exists()) {
+            k++
+            dir = File(base, "sessions/session_${stamp}_$k")
+        }
+        if (!dir.mkdirs()) {
             toast("Could not create ${dir.absolutePath}")
             return
         }
         sessionDir = dir
-        labelWriter = BufferedWriter(FileWriter(File(dir, "labels.csv"))).apply {
-            write("t_ns,label\n")
+        sessionStartNs = SystemClock.elapsedRealtimeNanos()
+        if (!imu.start(dir)) {
+            toast("Sensor registration failed")
+            sessionDir = null
+            dir.deleteRecursively() // don't leave an orphan empty session folder
+            return
         }
-
-        val sessionStartNs = SystemClock.elapsedRealtimeNanos()
-        imu.start(dir)
+        labelWriter = try {
+            BufferedWriter(FileWriter(File(dir, "labels.csv"))).apply {
+                write("t_ns,label\n")
+            }
+        } catch (e: Exception) {
+            toast("Could not open labels.csv: ${e.message}")
+            imu.stop() // release the just-registered listeners
+            sessionDir = null
+            dir.deleteRecursively()
+            return
+        }
         if (micEnabled) {
             val ok = wav.start(48000, File(dir, "audio.wav"))
             if (!ok) {
@@ -152,6 +188,7 @@ class MainActivity : Activity() {
         recording = true
         prevAccel = 0
         prevGyro = 0
+        labelCount = 0
         uiHandler.post(rateTicker)
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -173,8 +210,9 @@ class MainActivity : Activity() {
         val stats = imu.stop()
         if (micEnabled) wav.stop()
 
-        labelWriter?.flush(); labelWriter?.close(); labelWriter = null
-        sessionDir?.let { writeSessionJson(it, 0L, running = false) }
+        labelWriter?.let { runCatching { it.flush(); it.close() } }
+        labelWriter = null
+        sessionDir?.let { writeSessionJson(it, sessionStartNs, running = false) }
 
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         wakeLock?.let { if (it.isHeld) it.release() }
@@ -183,6 +221,7 @@ class MainActivity : Activity() {
         btnToggle.text = "Start recording"
         btnMark.isEnabled = false
         cbMic.isEnabled = true
+        tvRates.text = "rates: –"
         tvStatus.text = String.format(
             Locale.US,
             "Saved %s\naccel %d events (%.0f Hz) | gyro %d events (%.0f Hz)",
@@ -195,18 +234,20 @@ class MainActivity : Activity() {
 
     private fun mark() {
         val lw = labelWriter ?: return
-        val label = etLabel.text.toString().trim().ifBlank { "unlabeled" }
+        // Commas would corrupt the labels.csv columns; normalize whitespace too.
+        val label = etLabel.text.toString().trim().replace(Regex("[,\\s]+"), "-").ifBlank { "unlabeled" }
         val tNs = SystemClock.elapsedRealtimeNanos()
         try {
             lw.write("$tNs,$label\n")
             lw.flush()
-            toast("marked '$label'")
+            labelCount++
+            toast("marked '$label' (#$labelCount)")
         } catch (e: Exception) {
             toast("mark failed: ${e.message}")
         }
     }
 
-    private fun writeSessionJson(dir: File, sessionStartNs: Long, running: Boolean) {
+    private fun writeSessionJson(dir: File, startNs: Long, running: Boolean) {
         val json = JSONObject()
             .put("session_id", dir.name)
             .put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
@@ -219,7 +260,7 @@ class MainActivity : Activity() {
             .put("mic_enabled", micEnabled)
             .put("mic_sample_rate", if (micEnabled) wav.sampleRate else 0)
             .put("mic_start_timestamp_ns", if (micEnabled) wav.startTimestampNs else -1L)
-            .put("session_start_ns", sessionStartNs)
+            .put("session_start_ns", startNs)
             .put("running", running)
         try {
             File(dir, "session.json").writeText(json.toString(2))

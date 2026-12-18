@@ -1,7 +1,12 @@
 """Report accuracy + confusion matrix for a trained checkpoint.
 
 Usage:
-    python ml/evaluate.py --sessions sessions/synthetic --checkpoint runs/synth.pt
+    python ml/evaluate.py --sessions sessions --checkpoint runs/synth.pt
+
+Uses the checkpoint's class list and normalization statistics, so eval sessions
+may contain extra labels (they are skipped) and normalization stays consistent
+with training. For an honest generalization number, point --sessions at eval
+sessions that were never trained on.
 """
 import argparse
 import sys
@@ -13,7 +18,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from config import PipelineConfig
-from data.dataset import ImuSpectrogramDataset
+from data.dataset import ImuSpectrogramDataset, LabelEncoder
 from models.classifier import build_classifier
 
 
@@ -24,10 +29,14 @@ def main():
     args = ap.parse_args()
 
     ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
-    cfg = PipelineConfig(**{**PipelineConfig().__dict__, **ckpt["config"]})
+    cfg = PipelineConfig(**{**vars(PipelineConfig()), **ckpt["config"]})
     classes = ckpt["classes"]
 
-    dataset = ImuSpectrogramDataset(args.sessions, cfg)
+    encoder = LabelEncoder().fit(classes)
+    dataset = ImuSpectrogramDataset(
+        args.sessions, cfg, label_encoder=encoder,
+        spec_mean=ckpt.get("spec_mean"), spec_std=ckpt.get("spec_std"),
+    )
     if len(dataset) == 0:
         raise SystemExit(f"No labeled windows under {args.sessions}")
 

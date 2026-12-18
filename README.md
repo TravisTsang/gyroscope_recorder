@@ -47,10 +47,13 @@ python3 -m venv .venv
 .venv/bin/python ml/make_synthetic_demo.py --out sessions --num-sessions 3 --per-session 80
 .venv/bin/python ml/train_classifier.py --sessions sessions --epochs 30 --out runs/synth.pt
 .venv/bin/python ml/evaluate.py --sessions sessions --checkpoint runs/synth.pt
+# stage 3b v0: reconstruct audio spectrograms from IMU (synthetic sessions include audio.wav)
+.venv/bin/python ml/train_reconstruct.py --sessions sessions --epochs 20 --out runs/recon.pt
 ```
 
 Verified result: 240 windows, 10 classes, **1.000 held-out val accuracy** — the 6-axis
-aliased spectrograms retain class-separable structure after the >200 Hz fold.
+aliased spectrograms retain class-separable structure after the >200 Hz fold;
+the v0 reconstructor beats the trivial baseline on val correlation.
 
 Note: `evaluate.py` scores all windows (training included) for a pipeline sanity check;
 the honest generalization number is the `val_acc` printed during training. For rigorous
@@ -59,7 +62,7 @@ evaluation, record separate eval sessions on the device and point `--sessions` a
 ## Real-device workflow
 
 1. Open `android/` in Android Studio, build, install.
-   (No Gradle wrapper jar is committed — let Studio sync, or run `gradle wrapper --gradle-version 8.7`.)
+   (The Gradle wrapper jar + scripts are committed; Studio just needs to sync and download Gradle 8.7.)
 2. Grant `HIGH_SAMPLING_RATE_SENSORS` (Android 12+). Tick "record ground-truth audio" **only when
    collecting training pairs** — it is the only step that needs mic permission; inference never does.
 3. Record sessions: type a label (e.g. `3`), say it, tap **Mark**. Repeat per class.

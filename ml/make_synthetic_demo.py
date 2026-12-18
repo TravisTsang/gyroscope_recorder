@@ -19,6 +19,7 @@ import argparse
 import csv
 import json
 import sys
+import wave
 from pathlib import Path
 
 import numpy as np
@@ -77,13 +78,16 @@ def write_session(out_dir, rng, per_session, label_names, session_id):
     utterance_period_s = 1.6
     cursor_s = 0.5
     rows_a, rows_g, labels = [], [], []
-    meta_a = {"fs": SR_IMU, "jitter_ns": 500}
+    utterances = []  # (start_sample, waveform) for the continuous mic track
 
     for i in range(per_session):
         d = rng.integers(0, len(label_names))
         audio = synthesize_digit(d, rng)
         accel, gyro = simulate_imu(audio, rng)
         start_ns = t0 + int(cursor_s * 1e9)
+        # The mic track runs continuously from t0; place this utterance at
+        # exactly the sample the IMU decimation corresponds to.
+        utterances.append((int(round(cursor_s * SR_AUDIO)), audio))
         for j in range(len(accel)):
             t_ns = start_ns + int(j * 1e9 / SR_IMU) + int(rng.uniform(-500, 500))
             rows_a.append([t_ns] + accel[j].tolist())
@@ -92,6 +96,18 @@ def write_session(out_dir, rng, per_session, label_names, session_id):
         center_ns = start_ns + (len(accel) * 1e9 / SR_IMU) // 2
         labels.append((int(center_ns), label_names[d]))
         cursor_s += utterance_period_s
+
+    # Continuous 16 kHz mic track (silence in the gaps), like the real app.
+    total_samples = int(round(cursor_s * SR_AUDIO))
+    track = np.zeros(total_samples)
+    for start_sample, sig in utterances:
+        track[start_sample:start_sample + len(sig)] += sig
+    track = np.clip(track, -1.0, 1.0)
+    with wave.open(str(out_dir / "audio.wav"), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR_AUDIO)
+        w.writeframes((track * 32767).astype(np.int16).tobytes())
 
     with open(out_dir / "accel.csv", "w", newline="") as f:
         w = csv.writer(f)
@@ -110,11 +126,13 @@ def write_session(out_dir, rng, per_session, label_names, session_id):
         "synthetic": True,
         "fs_imu": SR_IMU,
         "fs_audio": SR_AUDIO,
+        "mic_sample_rate": SR_AUDIO,
+        "mic_start_timestamp_ns": t0,
         "aliasing": "decimation without anti-alias filter",
         "sensor_clock": "elapsedRealtimeNanos",
     }, indent=2))
-    print(f"{out_dir}: {per_session} utterances, "
-          f"{len(rows_a)} accel rows, {len(rows_g)} gyro rows")
+    print(f"{out_dir}: {per_session} utterances, {len(rows_a)} accel rows, "
+          f"{len(rows_g)} gyro rows, {total_samples / SR_AUDIO:.1f}s audio")
 
 
 def main():
@@ -126,7 +144,6 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
 
-    rng = np.random.default_rng(args.seed)
     label_names = [str(d) for d in range(args.num_classes)]
     for s in range(args.num_sessions):
         write_session(

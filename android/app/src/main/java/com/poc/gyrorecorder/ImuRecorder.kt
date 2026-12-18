@@ -8,6 +8,7 @@ import android.hardware.SensorManager
 import java.io.BufferedWriter
 import java.io.File
 import java.io.FileWriter
+import java.util.Locale
 
 /**
  * Streams TYPE_ACCELEROMETER_UNCALIBRATED + TYPE_GYROSCOPE_UNCALIBRATED at
@@ -42,20 +43,45 @@ class ImuRecorder(context: Context) : SensorEventListener {
 
     private val lock = Any()
 
-    fun start(dir: File) {
-        accelWriter = BufferedWriter(FileWriter(File(dir, "accel.csv"))).apply {
-            write("t_ns,ax,ay,az\n")
-        }
-        gyroWriter = BufferedWriter(FileWriter(File(dir, "gyro.csv"))).apply {
-            write("t_ns,gx,gy,gz\n")
+    /** @return true if at least one sensor stream was registered successfully. */
+    fun start(dir: File): Boolean {
+        if (accelWriter != null || gyroWriter != null) return false // already started
+        try {
+            accelWriter = BufferedWriter(FileWriter(File(dir, "accel.csv"))).apply {
+                write("t_ns,ax,ay,az\n")
+            }
+            gyroWriter = BufferedWriter(FileWriter(File(dir, "gyro.csv"))).apply {
+                write("t_ns,gx,gy,gz\n")
+            }
+        } catch (_: Exception) {
+            // Storage error mid-open: close whatever got opened, reset state.
+            accelWriter?.let { w -> runCatching { w.close() } }
+            accelWriter = null
+            gyroWriter?.let { w -> runCatching { w.close() } }
+            gyroWriter = null
+            return false
         }
         firstTimestampNs = -1L
         lastTimestampNs = -1L
         accelCount = 0L
         gyroCount = 0L
         // SENSOR_DELAY_FASTEST + HIGH_SAMPLING_RATE_SENSORS (API 31+) => up to ~1000 Hz.
-        accelerometer?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST) }
-        gyroscope?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST) }
+        val accelOk = accelerometer?.let {
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST)
+        } ?: false
+        val gyroOk = gyroscope?.let {
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST)
+        } ?: false
+        if (!accelOk && !gyroOk) {
+            synchronized(lock) {
+                accelWriter?.let { w -> runCatching { w.close() } }
+                accelWriter = null
+                gyroWriter?.let { w -> runCatching { w.close() } }
+                gyroWriter = null
+            }
+            return false
+        }
+        return true
     }
 
     override fun onSensorChanged(event: SensorEvent) {
@@ -63,25 +89,24 @@ class ImuRecorder(context: Context) : SensorEventListener {
         synchronized(lock) {
             if (firstTimestampNs < 0) firstTimestampNs = t
             lastTimestampNs = t
-            when (event.sensor.type) {
-                Sensor.TYPE_ACCELEROMETER_UNCALIBRATED -> {
-                    val w = accelWriter ?: return
-                    val v = event.values
-                    w.write(t.toString())
-                    for (i in 0..2) w.write("," + v[i].toString())
-                    w.write("\n")
-                    accelCount++
-                    if (accelCount % 500L == 0L) w.flush()
-                }
-                Sensor.TYPE_GYROSCOPE_UNCALIBRATED -> {
-                    val w = gyroWriter ?: return
-                    val v = event.values
-                    w.write(t.toString())
-                    for (i in 0..2) w.write("," + v[i].toString())
-                    w.write("\n")
-                    gyroCount++
-                    if (gyroCount % 500L == 0L) w.flush()
-                }
+            val isAccel = event.sensor.type == Sensor.TYPE_ACCELEROMETER_UNCALIBRATED
+            val w = (if (isAccel) accelWriter else gyroWriter) ?: return
+            val v = event.values
+            // %.9g keeps fixed-point output (Float.toString() yields 1.0E-5 style).
+            try {
+                w.write(String.format(Locale.US, "%d,%.9g,%.9g,%.9g\n", t, v[0], v[1], v[2]))
+            } catch (_: Exception) {
+                // Disk full / storage gone: drop this stream instead of crashing.
+                runCatching { w.close() }
+                if (isAccel) accelWriter = null else gyroWriter = null
+                return
+            }
+            if (isAccel) {
+                accelCount++
+                if (accelCount % 500L == 0L) w.flush()
+            } else {
+                gyroCount++
+                if (gyroCount % 500L == 0L) w.flush()
             }
         }
     }
@@ -91,8 +116,10 @@ class ImuRecorder(context: Context) : SensorEventListener {
     fun stop(): ImuStats {
         sensorManager.unregisterListener(this)
         synchronized(lock) {
-            accelWriter?.flush(); accelWriter?.close(); accelWriter = null
-            gyroWriter?.flush(); gyroWriter?.close(); gyroWriter = null
+            accelWriter?.let { w -> runCatching { w.flush() }; runCatching { w.close() } }
+            accelWriter = null
+            gyroWriter?.let { w -> runCatching { w.flush() }; runCatching { w.close() } }
+            gyroWriter = null
         }
         val spanSec = if (firstTimestampNs in 1 until lastTimestampNs)
             (lastTimestampNs - firstTimestampNs) / 1e9 else 0.0

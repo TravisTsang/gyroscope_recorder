@@ -14,6 +14,10 @@ class PipelineConfig:
     stft_noverlap: int = 112      # 25 ms hop -> enough frames for a 2D CNN
     stft_window: str = "hann"
 
+    # Stage 3b: ground-truth audio spectrogram (paired reconstruction)
+    audio_n_fft: int = 1024       # @16 kHz -> 513 bins, 0-8 kHz, 15.6 Hz resolution
+    audio_hop: int = 640          # 40 ms -> 26 frames per 1 s window, matches IMU STFT
+
     # Dataset windowing
     window_s: float = 1.0         # IMU window centered on each label timestamp
     min_window_frac: float = 0.5  # windows shorter than this are dropped

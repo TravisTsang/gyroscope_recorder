@@ -28,9 +28,22 @@ class WavRecorder {
 
     var sampleRate: Int = 48000; private set
     var startTimestampNs: Long = -1L; private set
-    var dataBytesTotal: Long = 0L; private set
 
     fun start(sampleRate: Int, file: File): Boolean {
+        if (running || audioRecord != null) return false // already started
+        return try {
+            startInternal(sampleRate, file)
+        } catch (_: Exception) {
+            running = false
+            raf?.let { runCatching { it.close() } }
+            raf = null
+            audioRecord?.let { runCatching { it.release() } }
+            audioRecord = null
+            false
+        }
+    }
+
+    private fun startInternal(sampleRate: Int, file: File): Boolean {
         val channelMask = AudioFormat.CHANNEL_IN_MONO
         val format = AudioFormat.ENCODING_PCM_16BIT
         val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelMask, format)
@@ -45,13 +58,17 @@ class WavRecorder {
             return false
         }
 
+        rec.startRecording()
+        // startRecording() can silently fail (e.g. permission revoked); verify.
+        if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+            rec.release()
+            return false
+        }
+
         this.sampleRate = sampleRate
         raf = RandomAccessFile(file, "rw").also { writeWavHeader(it, sampleRate, 1, 16) }
         dataBytes = 0
-        dataBytesTotal = 0
         running = true
-
-        rec.startRecording()
         audioRecord = rec
 
         val ts = AudioTimestamp()
@@ -81,24 +98,25 @@ class WavRecorder {
     }
 
     fun stop() {
+        if (!running && audioRecord == null) return
         running = false
-        thread?.let { t ->
-            try { t.join(2000) } catch (_: InterruptedException) {}
-        }
+        // rec.stop() first: it unblocks a reader thread waiting inside rec.read().
+        audioRecord?.let { rec -> runCatching { rec.stop() } }
+        thread?.let { t -> runCatching { t.join(2000) } }
         thread = null
-        audioRecord?.let { rec ->
-            try { rec.stop() } catch (_: Exception) {}
-            rec.release()
-        }
+        audioRecord?.let { rec -> runCatching { rec.release() } }
         audioRecord = null
-        raf?.let {
-            try {
-                writeWavSizes(it, dataBytes)
-                it.close()
-            } catch (_: Exception) {}
+        // Same lock the reader thread uses for writes, so the header patch and
+        // close can never interleave with a pending read() write.
+        synchronized(this) {
+            raf?.let { file ->
+                runCatching {
+                    writeWavSizes(file, dataBytes)
+                    file.close()
+                }
+            }
+            raf = null
         }
-        raf = null
-        dataBytesTotal = dataBytes
     }
 
     companion object {
