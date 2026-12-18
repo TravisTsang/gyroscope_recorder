@@ -26,7 +26,7 @@ import java.util.Locale
 class MainActivity : Activity() {
 
     private lateinit var imu: ImuRecorder
-    private val wav = WavRecorder()
+    private val wav = WavRecorder(this)
 
     private lateinit var tvSensors: TextView
     private lateinit var tvStatus: TextView

@@ -1,5 +1,8 @@
 package com.poc.gyrorecorder
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTimestamp
@@ -16,8 +19,11 @@ import java.io.RandomAccessFile
  * Start time is captured from AudioRecord.getTimestamp(TIMEBASE_MONOTONIC),
  * which shares the clock domain with sensor event timestamps, so WAV and CSV
  * samples line up to within a few ms.
+ *
+ * Requires RECORD_AUDIO; [start] checks the grant itself and returns false
+ * when it is missing (so callers never hit a SecurityException).
  */
-class WavRecorder {
+class WavRecorder(private val context: Context) {
 
     /** Guards [raf] and [dataBytes] between the reader thread and [stop]. */
     private val lock = Any()
@@ -60,6 +66,12 @@ class WavRecorder {
 
     /** Work part of [start]: validate the recorder, open the file, spawn reader. */
     private fun startInternal(sampleRate: Int, file: File): Boolean {
+        // Explicit runtime-permission guard: AudioRecord requires RECORD_AUDIO,
+        // and the grant may have been revoked since the Activity checked it.
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED) {
+            return false
+        }
         val channelMask = AudioFormat.CHANNEL_IN_MONO
         val format = AudioFormat.ENCODING_PCM_16BIT
         val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelMask, format)
