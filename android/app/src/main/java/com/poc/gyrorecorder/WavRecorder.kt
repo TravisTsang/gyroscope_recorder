@@ -71,10 +71,10 @@ class WavRecorder {
         running = true
         audioRecord = rec
 
-        // AudioRecord.getTimestamp() is void (AudioTrack's variant is the boolean
-        // one), so validate via the returned fields instead of the call itself.
+        // Validate via the returned fields rather than the call's result:
+        // ts.framePosition / ts.nanoTime stay 0 if no timestamp was available.
         val ts = AudioTimestamp()
-        runCatching { rec.getTimestamp(ts) } // TIMEBASE_MONOTONIC ~ elapsedRealtimeNanos
+        runCatching { rec.getTimestamp(ts, AudioTimestamp.TIMEBASE_MONOTONIC) }
         startTimestampNs = if (ts.framePosition > 0 && ts.nanoTime > 0) {
             ts.nanoTime - ts.framePosition * 1_000_000_000L / sampleRate
         } else {
